@@ -8,11 +8,35 @@ Add-Type -AssemblyName System.Drawing
 
 # --- Configuration ---
 $xamppPath     = "C:\xampp"
-$httpdExe      = Join-Path $xamppPath "apache\bin\httpd.exe"
-$pidFile       = Join-Path $xamppPath "apache\logs\httpd.pid"
-$errorLog      = Join-Path $xamppPath "apache\logs\error.log"
 $serviceUrl    = "http://localhost"
 $actionTimeout = 10   # seconds before warning if start hangs
+
+$configPath = Join-Path $PSScriptRoot "config.json"
+if (Test-Path -LiteralPath $configPath) {
+    try {
+        $cfg = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -ne $cfg) {
+            if (-not [string]::IsNullOrWhiteSpace($cfg.xamppPath)) {
+                $xamppPath = $cfg.xamppPath.Trim()
+            }
+            if (-not [string]::IsNullOrWhiteSpace($cfg.serviceUrl)) {
+                $serviceUrl = $cfg.serviceUrl.Trim()
+            }
+            if ($null -ne $cfg.actionTimeout) {
+                $parsedTimeout = 0
+                if ([int]::TryParse("$($cfg.actionTimeout)", [ref]$parsedTimeout) -and $parsedTimeout -gt 0) {
+                    $actionTimeout = $parsedTimeout
+                }
+            }
+        }
+    } catch {
+        # Ignore malformed config.json and fall back to defaults
+    }
+}
+
+$httpdExe = Join-Path $xamppPath "apache\bin\httpd.exe"
+$pidFile  = Join-Path $xamppPath "apache\logs\httpd.pid"
+$errorLog = Join-Path $xamppPath "apache\logs\error.log"
 
 # --- Single-Instance Protection ---
 $createdNew = $false
@@ -286,6 +310,26 @@ $iconRunning = New-StatusIcon -FillColor $cGreen -RingColor ([System.Drawing.Col
 $iconStopped = New-StatusIcon -FillColor $cRed   -RingColor ([System.Drawing.Color]::FromArgb(248, 113, 113))
 $iconPending = New-StatusIcon -FillColor $cAmber -RingColor ([System.Drawing.Color]::FromArgb(251, 191, 36))
 
+# Load branded application icon (if present) for main window and header logo
+$appIcon = $null
+$headerIconBmp = $null
+$appIconCandidates = @(
+    (Join-Path $PSScriptRoot "app.ico"),
+    (Join-Path $PSScriptRoot "assets\app.ico")
+)
+foreach ($candidate in $appIconCandidates) {
+    if (Test-Path -LiteralPath $candidate) {
+        try {
+            $appIcon = New-Object System.Drawing.Icon($candidate)
+            $headerIconBmp = $appIcon.ToBitmap()
+            break
+        } catch {
+            $appIcon = $null
+            $headerIconBmp = $null
+        }
+    }
+}
+
 # --- Main Window ---
 $form = New-Object System.Windows.Forms.Form
 $form.Text            = "Apache Control"
@@ -294,7 +338,7 @@ $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
 $form.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $form.BackColor       = $cBg
 $form.Font            = New-Object System.Drawing.Font("Segoe UI", 9)
-$form.Icon            = $iconStopped
+$form.Icon            = if ($null -ne $appIcon) { $appIcon } else { $iconStopped }
 $form.MaximizeBox     = $false
 
 $toolTip = New-Object System.Windows.Forms.ToolTip
@@ -313,14 +357,6 @@ $header.Add_Paint({
     $pen.Dispose()
 })
 
-$lblTitle = New-Object System.Windows.Forms.Label
-$lblTitle.Text      = "XAMPP Apache Monitor"
-$lblTitle.Font      = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
-$lblTitle.ForeColor = [System.Drawing.Color]::FromArgb(226, 232, 240)
-$lblTitle.Location  = New-Object System.Drawing.Point(16, 10)
-$lblTitle.Size      = New-Object System.Drawing.Size(215, 22)
-$header.Controls.Add($lblTitle)
-
 $dragHandler = {
     param($sender, $e)
     if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
@@ -329,6 +365,29 @@ $dragHandler = {
     }
 }
 $header.Add_MouseDown($dragHandler)
+
+$titleX = 16
+$titleW = 215
+if ($null -ne $headerIconBmp) {
+    $picHeaderIcon = New-Object System.Windows.Forms.PictureBox
+    $picHeaderIcon.Image     = $headerIconBmp
+    $picHeaderIcon.SizeMode  = [System.Windows.Forms.PictureBoxSizeMode]::StretchImage
+    $picHeaderIcon.BackColor = $cHeader
+    $picHeaderIcon.Location  = New-Object System.Drawing.Point(14, 11)
+    $picHeaderIcon.Size      = New-Object System.Drawing.Size(18, 18)
+    $picHeaderIcon.Add_MouseDown($dragHandler)
+    $header.Controls.Add($picHeaderIcon)
+    $titleX = 38
+    $titleW = 198
+}
+
+$lblTitle = New-Object System.Windows.Forms.Label
+$lblTitle.Text      = "XAMPP Apache Monitor"
+$lblTitle.Font      = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
+$lblTitle.ForeColor = [System.Drawing.Color]::FromArgb(226, 232, 240)
+$lblTitle.Location  = New-Object System.Drawing.Point($titleX, 10)
+$lblTitle.Size      = New-Object System.Drawing.Size($titleW, 22)
+$header.Controls.Add($lblTitle)
 $lblTitle.Add_MouseDown($dragHandler)
 
 $btnPin = New-Object System.Windows.Forms.Button
@@ -623,7 +682,7 @@ function Update-Status {
                 $script:cardDotColor  = $cGreen
                 $script:cardHaloColor = $cGreenBg
                 $notifyIcon.Icon      = $iconRunning
-                $form.Icon            = $iconRunning
+                if ($null -eq $appIcon) { $form.Icon = $iconRunning }
                 Set-BtnState $btnStart   $false ([System.Drawing.Color]::FromArgb(5, 150, 105)) $cText
                 Set-BtnState $btnStop    $true  ([System.Drawing.Color]::FromArgb(220, 38, 38)) $cText
                 Set-BtnState $btnRestart $true  $cSlateBtn $cText
@@ -638,7 +697,7 @@ function Update-Status {
                 $script:cardDotColor  = $cRed
                 $script:cardHaloColor = $cRedBg
                 $notifyIcon.Icon      = $iconStopped
-                $form.Icon            = $iconStopped
+                if ($null -eq $appIcon) { $form.Icon = $iconStopped }
                 Set-BtnState $btnStart   $true  ([System.Drawing.Color]::FromArgb(5, 150, 105)) $cText
                 Set-BtnState $btnStop    $false ([System.Drawing.Color]::FromArgb(220, 38, 38)) $cText
                 Set-BtnState $btnRestart $false $cSlateBtn $cText
@@ -653,7 +712,7 @@ function Update-Status {
                 $script:cardDotColor  = $cAmber
                 $script:cardHaloColor = $cAmberBg
                 $notifyIcon.Icon      = $iconPending
-                $form.Icon            = $iconPending
+                if ($null -eq $appIcon) { $form.Icon = $iconPending }
                 Set-BtnState $btnStart   $false ([System.Drawing.Color]::FromArgb(5, 150, 105)) $cText
                 Set-BtnState $btnStop    $false ([System.Drawing.Color]::FromArgb(220, 38, 38)) $cText
                 Set-BtnState $btnRestart $false $cSlateBtn $cText
@@ -750,6 +809,8 @@ try {
     $iconRunning.Dispose()
     $iconStopped.Dispose()
     $iconPending.Dispose()
+    if ($null -ne $headerIconBmp) { $headerIconBmp.Dispose() }
+    if ($null -ne $appIcon) { $appIcon.Dispose() }
     $mutex.ReleaseMutex()
     $mutex.Dispose()
 }
